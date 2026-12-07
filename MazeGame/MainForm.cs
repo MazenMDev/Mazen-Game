@@ -1,0 +1,217 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+using MazeGame.Bridge;
+using MazeGame.Models;
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace MazeGame {
+    public partial class MainForm : Form {
+        GridModel model;
+        const int offset = 20;
+        const string ScriptPath = @"C:\Users\Lenovo\source\repos\MazeGame\algorithms\search_algorithms.py";
+
+        HashSet<(int, int)> pathCells = new();
+        HashSet<(int, int)> exploredCells = new();
+        HashSet<(int, int)> frontierCells = new();
+
+        public MainForm() {
+            InitializeComponent();
+            model = new GridModel((int)sizeInput.Value);
+
+            foreach (CellType type in Enum.GetValues<CellType>()) {
+                comboBox1.Items.Add(type);
+            }
+            comboBox1.SelectedIndex = 0;
+            comboBox1.DropDownStyle = ComboBoxStyle.DropDownList;
+        }
+
+        private void gridPanel_Paint(object sender, PaintEventArgs e) {
+            int cellSize = GetCellSize();
+            if (cellSize <= 0) return;
+
+            for (int r = 0; r < model.Size; r++) {
+                for (int c = 0; c < model.Size; c++) {
+                    int x = offset + c * cellSize;
+                    int y = offset + r * cellSize;
+
+                    Brush brush;
+                    if (model.Cells[r, c] == CellType.Wall)
+                        brush = Brushes.Black;
+                    else if (model.Cells[r, c] == CellType.Start)
+                        brush = Brushes.DodgerBlue;
+                    else if (model.Cells[r, c] == CellType.Goal)
+                        brush = Brushes.Gold;
+                    else if (pathCells.Contains((r, c)))
+                        brush = Brushes.LimeGreen;
+                    else if (exploredCells.Contains((r, c)))
+                        brush = Brushes.Salmon;
+                    else if (frontierCells.Contains((r, c)))
+                        brush = Brushes.Khaki;
+                    else
+                        brush = Brushes.White;
+
+                    e.Graphics.FillRectangle(brush, x, y, cellSize, cellSize);
+                    e.Graphics.DrawRectangle(Pens.Black, x, y, cellSize, cellSize);
+
+                    if (model.Cells[r, c] == CellType.Goal) {
+                        int index = model.Goals.IndexOf((r, c)) + 1;
+                        e.Graphics.DrawString("G" + index, Font, Brushes.Black, x + 2, y + 2);
+                    }
+                }
+            }
+        }
+
+        private void createButton_Click(object sender, EventArgs e) {
+            model = new GridModel((int)sizeInput.Value);
+            ClearSearch();
+            gridPanel.Invalidate();
+        }
+
+        private void gridPanel_Resize(object sender, EventArgs e) {
+            gridPanel.Invalidate();
+        }
+
+        private void sizeInput_KeyDown(object sender, KeyEventArgs e) {
+            if (e.KeyCode == Keys.Enter) {
+                createButton.PerformClick();
+                e.SuppressKeyPress = true;
+            }
+        }
+
+        private int GetCellSize() {
+            return (Math.Min(gridPanel.Width, gridPanel.Height) - 2 * offset) / model.Size;
+        }
+
+        private void gridPanel_MouseDown(object sender, MouseEventArgs e) {
+            int cellSize = GetCellSize();
+            if (cellSize <= 0) return;
+            if (e.X < offset || e.Y < offset) return;
+
+            int c = (e.X - offset) / cellSize;
+            int r = (e.Y - offset) / cellSize;
+            if (c >= model.Size || r >= model.Size) return;
+
+            CellType mode = (CellType)comboBox1.SelectedItem!;
+            this.ActiveControl = null;
+
+            switch (mode) {
+                case CellType.Wall:
+                    model.ToggleWall(r, c);
+                    break;
+                case CellType.Start:
+                    model.SetStart(r, c);
+                    break;
+                case CellType.Goal:
+                    model.ToggleGoal(r, c);
+                    break;
+                case CellType.Empty:
+                    model.Erase(r, c);
+                    break;
+            }
+
+            ClearSearch();
+            gridPanel.Invalidate();
+        }
+
+        private void button1_Click(object sender, EventArgs e) {
+            if (model.Start == null) {
+                MessageBox.Show("Choose a start cell first.");
+                return;
+            }
+            if (model.Goals.Count == 0) {
+                MessageBox.Show("Choose at least one goal.");
+                return;
+            }
+
+            var walls = new List<int[]>();
+            for (int r = 0; r < model.Size; r++)
+                for (int c = 0; c < model.Size; c++)
+                    if (model.Cells[r, c] == CellType.Wall)
+                        walls.Add(new[] { r, c });
+
+            var input = new {
+                size = model.Size,
+                start = new[] { model.Start.Value.Row, model.Start.Value.Col },
+                goals = model.Goals.Select(g => new[] { g.Row, g.Col }).ToList(),
+                walls = walls
+            };
+
+            string inputPath = Path.Combine(Path.GetTempPath(), "maze_input.json");
+            File.WriteAllText(inputPath, JsonSerializer.Serialize(input));
+
+            var info = new ProcessStartInfo("python", $"\"{ScriptPath}\" \"{inputPath}\"") {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            string output, error;
+            int exitCode;
+            try {
+                using var p = Process.Start(info)!;
+                output = p.StandardOutput.ReadToEnd();
+                error = p.StandardError.ReadToEnd();
+                p.WaitForExit();
+                exitCode = p.ExitCode;
+            }
+            catch (Exception ex) {
+                MessageBox.Show("Couldn't start Python: " + ex.Message);
+                return;
+            }
+
+            if (exitCode != 0) {
+                MessageBox.Show(error, "Python error");
+                return;
+            }
+
+            var result = JsonSerializer.Deserialize<SearchResult>(output)!;
+
+            ClearSearch();
+
+            foreach (var added in result.FrontierAdded)
+                foreach (var n in added)
+                    frontierCells.Add((n[0], n[1]));
+
+            foreach (var cell in result.Explored)
+                exploredCells.Add((cell[0], cell[1]));
+
+            foreach (var cell in result.Path)
+                pathCells.Add((cell[0], cell[1]));
+
+            ShowResults(result);
+            gridPanel.Invalidate();
+        }
+
+        private void ClearSearch() {
+            pathCells.Clear();
+            exploredCells.Clear();
+            frontierCells.Clear();
+            resultsLabel.Text = "";
+        }
+
+        private void ShowResults(SearchResult r) {
+            if (r.Path.Count == 0) {
+                resultsLabel.Text = $"Algorithm: BFS\nNo path found\nExplored nodes: {r.Expanded}";
+                return;
+            }
+
+            int goalNumber = model.Goals.FindIndex(g => g.Row == r.GoalReached![0] && g.Col == r.GoalReached[1]) + 1;
+            string pathText = string.Join(" > ", r.Path.Select(p => $"({p[0]},{p[1]})"));
+
+            resultsLabel.Text =
+                $"Algorithm: BFS\n" +
+                $"Goal reached: G{goalNumber}\n" +
+                $"Path: {pathText}\n" +
+                $"Path cost: {r.PathCost}\n" +
+                $"Explored nodes: {r.Expanded}\n" +
+                $"Time: {r.TimeMs} ms";
+        }
+
+        private void resultsLabel_Click(object sender, EventArgs e) {
+
+        }
+    }
+}
