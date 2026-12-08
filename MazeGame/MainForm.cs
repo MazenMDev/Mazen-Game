@@ -10,7 +10,7 @@ namespace MazeGame {
     public partial class MainForm : Form {
         GridModel model;
         const int offset = 20;
-        const string ScriptPath = @"C:\Users\Lenovo\source\repos\MazeGame\algorithms\search_algorithms.py";
+        string ScriptPath = "";
 
         HashSet<(int, int)> pathCells = new();
         HashSet<(int, int)> exploredCells = new();
@@ -19,6 +19,18 @@ namespace MazeGame {
         public MainForm() {
             InitializeComponent();
             model = new GridModel((int)sizeInput.Value);
+
+            string dir =AppContext.BaseDirectory;
+            while (dir != null){
+
+                string p=Path.Combine(dir, "algorithms", "search_algorithms.py");
+                if (File.Exists(p)){
+                    ScriptPath=p;
+                    break;
+                }
+                dir=Path.GetDirectoryName(dir);
+
+            }
 
             foreach (CellType type in Enum.GetValues<CellType>()) {
                 comboBox1.Items.Add(type);
